@@ -31,6 +31,8 @@ type Settings = {
   visionWithFlash: boolean
   systemPrompt: string
   memoryEnabled: boolean
+  memoryThreshold: number
+  memoryRecallBudget: number
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -47,6 +49,8 @@ const KEYS = {
   visionWithFlash: 'chat-demo:vision-with-flash',
   systemPrompt: 'chat-demo:system-prompt',
   memoryEnabled: 'chat-demo:cross-session-memory',
+  memoryThreshold: 'chat-demo:memory-threshold',
+  memoryRecallBudget: 'chat-demo:memory-recall-budget',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -168,6 +172,16 @@ const initialCustomEndpoints = (): CustomEndpoints => readCustomEndpoints(read(K
 const initialDeepseekModel = (): ChatModel =>
   read(KEYS.deepseekModel) === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash'
 
+const initialMemoryThreshold = (): number => {
+  const value = Number(read(KEYS.memoryThreshold))
+  return Number.isFinite(value) && value >= 0 && value <= 100 ? value : 90
+}
+
+const initialMemoryRecallBudget = (): number => {
+  const value = Number(read(KEYS.memoryRecallBudget))
+  return Number.isFinite(value) && value >= 100 && value <= 8000 ? value : 1200
+}
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   customEndpoints: initialCustomEndpoints(),
@@ -175,6 +189,8 @@ export const useSettings = create<Settings>(() => ({
   visionWithFlash: read(KEYS.visionWithFlash) === 'true',
   systemPrompt: read(KEYS.systemPrompt) ?? '',
   memoryEnabled: read(KEYS.memoryEnabled) === 'true',
+  memoryThreshold: initialMemoryThreshold(),
+  memoryRecallBudget: initialMemoryRecallBudget(),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -233,6 +249,22 @@ export const setSystemPrompt = (systemPrompt: string) => {
 export const setMemoryEnabled = (memoryEnabled: boolean) => {
   write(KEYS.memoryEnabled, String(memoryEnabled))
   useSettings.setState({ memoryEnabled })
+}
+
+export const setMemoryThreshold = (memoryThreshold: number) => {
+  const value = Number.isFinite(memoryThreshold)
+    ? Math.min(100, Math.max(0, Math.round(memoryThreshold)))
+    : 90
+  write(KEYS.memoryThreshold, String(value))
+  useSettings.setState({ memoryThreshold: value })
+}
+
+export const setMemoryRecallBudget = (memoryRecallBudget: number) => {
+  const value = Number.isFinite(memoryRecallBudget)
+    ? Math.min(8000, Math.max(100, Math.round(memoryRecallBudget)))
+    : 1200
+  write(KEYS.memoryRecallBudget, String(value))
+  useSettings.setState({ memoryRecallBudget: value })
 }
 
 export const setDeepseekModel = (deepseekModel: ChatModel) => {

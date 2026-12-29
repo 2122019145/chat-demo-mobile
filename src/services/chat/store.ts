@@ -30,10 +30,11 @@ import {
 } from '../settings.js'
 import { toOpenAIMessages } from './openai.js'
 import {
-  queueMemoryUpdate,
-  resolveSystemPrompt,
-  waitForMemoryUpdate,
+  prepareRequestMemory,
+  queueMemoryTurnComplete,
+  recordUserRawTurn,
 } from '../memory.js'
+import { MemoryEvalStreamFilter } from '../memory/evalBlock.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -71,6 +72,19 @@ const CUSTOM_SYSTEM_PROMPT = 'You are a helpful assistant.'
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
 const SAFETY_CHECK = { level: 'high' } as const
+
+/** 流式评估块被拦截后，把尾部正文追加到最后一个文本块。 */
+const appendReplyText = (reply: AssistantMessage, text: string): AssistantMessage => {
+  const blocks = [...reply.blocks]
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index]
+    if (block.type === 'text') {
+      blocks[index] = { ...block, text: block.text + text }
+      return { ...reply, blocks }
+    }
+  }
+  return { ...reply, blocks: [...blocks, { type: 'text', text, citations: [] }] }
+}
 /** 服务端判定 file_id 失效后，重新补传并重发的最多次数（不含首次请求） */
 const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
@@ -1183,18 +1197,40 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
   let frame = 0
+  let evalRaw = ''
+  let evalFilter: MemoryEvalStreamFilter | null = null
+  let evalFinished = false
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
     updateReply(sessionId, reply)
   }
+  const finishEvalStream = () => {
+    if (!evalFilter) {
+      return
+    }
+    const tail = evalFilter.finish()
+    evalFilter = null
+    evalFinished = true
+    if (tail.text) {
+      reply = appendReplyText(reply, tail.text)
+    }
+    evalRaw = tail.evalRaw
+  }
   streamFlushes.set(sessionId, flush)
 
   try {
+    try {
+      await recordUserRawTurn(sessionId, request.question)
+    } catch {
+      // 记忆存储失败不影响正常对话
+    }
     for (let attempt = 0; ; attempt += 1) {
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = true
       let receivedContent = false
+      evalRaw = ''
+      evalFinished = false
       try {
         const currentSettings = useSettings.getState()
         const targetModel = initial.model ?? MODEL
@@ -1213,7 +1249,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
-        await waitForMemoryUpdate()
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder
@@ -1221,14 +1256,23 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply)
         persist(sessionId)
+        const customLlm = getCustomLlmConfig()
+        const memoryContext = await prepareRequestMemory({
+          defaultPrompt: customLlm ? CUSTOM_SYSTEM_PROMPT : SYSTEM_PROMPT,
+          sessionId,
+          history: prepared.history,
+          query:
+            prepared.question.content.trim() ||
+            prepared.question.files.map((file) => file.name).join(' '),
+          turnId: prepared.question.id,
+        })
         const messages = toRequestMessages(
-          prepared.history,
+          memoryContext.history,
           prepared.question,
           prepared.prefix,
           initial.thinking ?? false,
           latestReminder
         )
-        const customLlm = getCustomLlmConfig()
         let events: AsyncGenerator<MessageStreamEvent>
         if (customLlm) {
           let searchContext = ''
@@ -1244,7 +1288,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           const openAiMessages = await toOpenAIMessages(
             messages,
-            resolveSystemPrompt(CUSTOM_SYSTEM_PROMPT),
+            memoryContext.system,
             searchContext
           )
           events = streamOpenAIChat(customLlm, openAiMessages, controller.signal)
@@ -1270,7 +1314,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             apiKey,
             {
               model: targetModel,
-              system: resolveSystemPrompt(SYSTEM_PROMPT),
+              system: memoryContext.system,
               messages: requestMessages,
               thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
               safety_check: SAFETY_CHECK,
@@ -1280,6 +1324,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             controller.signal
           )
         }
+        evalFilter = new MemoryEvalStreamFilter()
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
           receivedContent ||= event.type === 'content_block_start'
@@ -1296,13 +1341,30 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
             titleRequests.delete(controller)
           }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
+          if (
+            event.type === 'content_block_delta' &&
+            event.delta.type === 'text_delta'
+          ) {
+            const visible = evalFilter.feed(event.delta.text)
+            if (!visible) {
+              continue
+            }
+            reply = applyEvent(
+              reply,
+              { ...event, delta: { ...event.delta, text: visible } },
+              Date.now(),
+              blockIndexes
+            )
+          } else {
+            reply = applyEvent(reply, event, Date.now(), blockIndexes)
+          }
           if (document.visibilityState === 'hidden') {
             flush()
           } else {
             frame ||= requestAnimationFrame(flush)
           }
         }
+        finishEvalStream()
         reply = settleReply(reply, 'done', Date.now())
         if (
           customLlm &&
@@ -1316,9 +1378,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             titleRequests.delete(controller)
           }
         }
-        queueMemoryUpdate(prepared.question, reply)
         break
       } catch (error) {
+        finishEvalStream()
         if (controller.signal.aborted) {
           reply = settleReply(reply, 'stopped', Date.now())
           break
@@ -1349,7 +1411,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
           reply = settleReply(reply, 'done', Date.now())
-          queueMemoryUpdate(request.question, reply)
         } else if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,
@@ -1367,6 +1428,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
     }
   } finally {
+    if (!evalFinished) {
+      finishEvalStream()
+    }
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
     cancelAnimationFrame(frame)
@@ -1377,5 +1441,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       ),
     }))
     persist(sessionId)
+    const currentSession = getSession(sessionId)
+    if (currentSession) {
+      queueMemoryTurnComplete({
+        sessionId,
+        question: request.question,
+        reply,
+        evalRaw,
+        history: getVisibleMessages(currentSession),
+      })
+    }
   }
 }
