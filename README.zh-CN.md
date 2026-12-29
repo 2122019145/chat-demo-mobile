@@ -1,47 +1,63 @@
-# chat-demo
+# chat-demo-mobile
 
 [English](README.md) | 简体中文
 
-基于 DeepSeek API 的静态聊天示例。无需应用后端，浏览器直接请求配置的 API 服务。
+基于 DeepSeek API 的移动端聊天示例，同时提供静态网页版和 Android APK。无需应用后端，浏览器（或 Android WebView）直接请求所配置的 API 服务。
 
-点击 [在线体验](https://deepseek-ai.github.io/chat-demo/) 即可使用，也可以前往 [Releases](https://github.com/deepseek-ai/deepseek-chat-demo/releases) 下载压缩包，解压后双击 `index.html` 在本地使用，无需安装或构建。首次使用时，请在设置中填写 API Key。
+## 功能亮点
 
-## 运行
+- **移动端优先的界面**：响应式布局、300px 抽屉式侧边栏、搜索对话内容、时间分组（今天 / 昨天 / 7 天内 / 按月）、设置页两列导航，录音时输入框首行显示实时音频频谱。
+- **模型选择与 API 接入**：在 `deepseek-flash` 与 `deepseek-v4-pro` 之间切换，查看 DeepSeek 官方 Key 的已用额度与余额，直达官方定价页。选择 `deepseek-v4-pro` 时可开启「使用 v4.1flash 进行识图」，先由 `deepseek-flash` 描述图片再发给主模型；未开启时会拦截图片输入并给出提示。
+- **定制你的 agent**：配置系统提示词，开启跨会话记忆（支持一键清除记忆）。
+- **高级选项（自定义 OpenAI 兼容端点）**：文本 LLM、TTS、网页搜索三组服务可独立配置。TTS 请求携带 `response_format: "pcm"`，期望返回 24 kHz 单声道 16-bit PCM 音频。
+- **聊天能力**：流式回复、深度思考、智能搜索、链接阅读与来源引用、停止与继续生成、编辑提问和切换消息分支。
+- **附件与语音**：上传、粘贴或拖拽附件；语音输入与回复朗读。
+- **内容渲染**：Markdown、代码高亮、KaTeX 公式、Mermaid 图表。
+- **多语言与主题**：简体中文 / 英文、浅色 / 深色 / 跟随系统主题、位置设置、ZIP 格式历史导入导出。
 
-准备 Node.js 22.12+ 和 pnpm：
+## 运行网页版
+
+需要 Node.js 22.12+ 与 pnpm。
 
 ```sh
-git clone https://github.com/deepseek-ai/chat-demo.git
-cd chat-demo
+git clone https://github.com/2122019145/chat-demo-mobile.git
+cd chat-demo-mobile
 pnpm install
 pnpm dev
 ```
 
-打开 http://localhost:8090 。
+打开 http://localhost:8090 。默认连接 DeepSeek 官方 API；如需使用自己的 Key，可在「设置 → 模型选择与api接入」中填写，仅保存在本机。
 
-生成静态产物：
+构建静态产物：
 
 ```sh
 pnpm build
 ```
 
-产物位于 `dist/`，可部署到静态服务器，也可直接打开 `dist/index.html`。直接打开时，浏览器和 API 服务需允许 `file://` 页面的存储与跨域请求。
+产物位于 `dist/`，可部署到任意静态服务器，也可直接打开 `dist/index.html`（直接打开时，浏览器与 API 服务需允许 `file://` 页面的存储与跨域请求）。
 
-## 功能
+## 打包 Android APK
 
-- 多会话、自动标题、重命名与删除；编辑提问、重新生成和切换消息分支。
-- 流式回答、深度思考、智能搜索、链接阅读与来源引用；支持停止和符合条件的继续生成。
-- 附件上传、粘贴与拖拽，语音输入和回复朗读；移动端录音时输入框首行显示实时频谱。
-- Markdown、代码高亮、KaTeX 公式和 Mermaid 图表。
-- 简体中文与英文、浅色与深色主题、移动端布局、位置设置、历史导入导出。
+`android/` 是一个轻量 WebView 壳，把 `dist/` 复制到 `assets/www/` 并加载 `file:///android_asset/www/index.html`。包名 `com.deepseek.chatdemo`，`minSdkVersion 24`、`targetSdkVersion 34`，声明 `INTERNET` 和 `RECORD_AUDIO` 权限。
 
-## 数据
+需要 JDK（`javac`、`keytool`、`java`）、Python 3、带 `android-34` 平台与 `34.0.0` / `36.0.0` build-tools 的 Android SDK；安装到设备还需要 `adb`。
 
-API Key 和设置保存在浏览器 localStorage，会话及附件原件保存在 IndexedDB，本地数据按浏览器用户配置和站点源（origin）隔离。发送对话、上传附件和使用语音功能时，相应内容会提交给配置的 API 服务。
+```sh
+pnpm build
+node android/build.mjs                 # 产出 android/build/ChatDemo-debug.apk
+node android/build.mjs --install       # 额外通过 adb 安装
+node android/build.mjs --launch        # 安装并启动 MainActivity
+```
 
-设置中的历史导入导出使用 ZIP 格式。导入会在确认并校验成功后替换全部本地会话和附件；导出包含会话与本地可用的图片原件，不包含 API Key、设置或非图片附件原件。格式与保留范围见[历史导入导出](src/services/chat/history/README.md)。
+打包脚本依次从 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`D:/workspace/node/android-sdk` 查找 SDK，首次运行会自动生成 `android/debug.keystore`。keystore 与 `android/app/src/main/assets/www/` 均已加入 `.gitignore`。若 `dist/index.html` 不存在，脚本会先自动构建网页产物。
 
-设置 → 数据管理 → 删除所有对话，会在确认后清空全部本地会话、附件原件和未发送的草稿，停止正在生成的回复并回到新对话。API Key 和其他设置保留，已上传到 API 服务的文件不受影响。
+## 数据与隐私
+
+API Key、自定义端点、系统提示词、记忆开关和各项偏好保存在浏览器 `localStorage` 的 `chat-demo:*` 键中；会话与附件原件保存在 IndexedDB。本地数据按浏览器用户配置和站点源（origin）隔离，不会在设备间自动同步。发送对话、上传附件和使用语音功能时，相应内容会提交给配置的 API 服务。
+
+「设置 → 数据管理」中的历史导入导出使用 ZIP 格式。导入会在校验成功后替换全部本地会话和附件；导出包含会话与本地可用的图片原件，不包含 API Key、设置或非图片附件原件。格式与保留范围见[历史导入导出](src/services/chat/history/README.md)。
+
+「删除所有对话」会在确认后清空全部本地会话、附件原件与未发送草稿，同时保留 API Key 和其他设置。
 
 ## 开发
 
@@ -55,19 +71,20 @@ API Key 和设置保存在浏览器 localStorage，会话及附件原件保存�
 
 [rspack.config.ts](rspack.config.ts) 默认连接 `https://api.deepseek.com`。`createConfig({ apiOrigin, devServer })` 支持自定义 API 地址和开发服务器代理。
 
-聊天默认使用 `deepseek-flash`，通过 Anthropic 兼容的 Messages / Files API 通信；语音使用 ASR / TTS 接口。请求使用搜索、链接阅读、标题和 `latest_reminder` 等扩展，接入服务需支持相应能力。附件实际支持的格式以服务端校验为准。
+默认聊天走 Anthropic 兼容的 Messages / Files API，使用 `deepseek-flash`；语音走 ASR / TTS 接口。开启自定义端点后，文本 LLM 使用 OpenAI 兼容的 `POST /chat/completions`（SSE 流式），TTS 使用 `POST /audio/speech`（`response_format: "pcm"`），网页搜索使用配置的 OpenAI 兼容搜索端点。所需服务端能力取决于启用的功能，附件实际支持的格式以服务端校验为准。
 
 ```text
+android/             Android WebView 壳与 APK 打包脚本
 src/
-  app/                 应用布局、主题与全局样式
-  components/          聊天、设置、Markdown 等界面组件
-  i18n/                中英文文案
+  app/               应用布局、主题与全局样式
+  components/        聊天、设置、Markdown 等界面组件
+  i18n/              中英文文案
   services/
-    api/               API 请求、SSE 与协议类型
-    chat/              会话、消息分支、本地存储与历史导入导出
-    markdown/          Markdown 解析、代码高亮与图表
-    speech/            录音与朗读
-  utils/               通用工具
+    api/             API 请求、SSE 与协议类型
+    chat/            会话、消息分支、本地存储与历史导入导出
+    markdown/        Markdown 解析、代码高亮与图表
+    speech/          录音与朗读
+  utils/             通用工具
 ```
 
 ## 许可证
