@@ -1,8 +1,7 @@
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
-import { clearMemories, useMemory } from '../../services/memory.js'
-import { setMemoryEnabled, setSystemPrompt, useSettings } from '../../services/settings.js'
-import { Button } from '../base/Button.js'
+import { setSystemPrompt, useSettings } from '../../services/settings.js'
+import { MemorySetting } from './MemoryLibrary.js'
 import styles from './Settings.module.css'
 
 const SystemPromptSetting = () => {
@@ -20,49 +19,6 @@ const SystemPromptSetting = () => {
         spellCheck={false}
         onChange={(event) => setSystemPrompt(event.target.value)}
       />
-    </div>
-  )
-}
-
-const MemorySetting = () => {
-  const t = useTranslate()
-  const enabled = useSettings((state) => state.memoryEnabled)
-  const memories = useMemory((state) => state.memories)
-  return (
-    <div className={clsx(styles.cell, styles.memoryCell)}>
-      <div className={styles.memoryHeader}>
-        <div className={styles.text}>
-          <div className={styles.label}>{t('settingsMemory')}</div>
-          <div className={styles.description}>{t('settingsMemoryDescription')}</div>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={enabled}
-          aria-label={t('settingsMemory')}
-          className={clsx(styles.switch, enabled && styles.switchOn)}
-          onClick={() => setMemoryEnabled(!enabled)}
-        >
-          <span className={styles.switchThumb} />
-        </button>
-      </div>
-      {enabled ? (
-        <div className={styles.memoryFooter}>
-          <span className={styles.memoryCount}>
-            {memories.length > 0
-              ? t('settingsMemoryCount', { count: memories.length })
-              : t('settingsMemoryEmpty')}
-          </span>
-          <Button
-            variant="outlined"
-            size="s"
-            disabled={memories.length === 0}
-            onClick={clearMemories}
-          >
-            {t('settingsMemoryClear')}
-          </Button>
-        </div>
-      ) : null}
     </div>
   )
 }
