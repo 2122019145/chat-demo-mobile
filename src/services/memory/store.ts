@@ -2,18 +2,20 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { applyOrganizeToMemories } from './organize.js'
 import { sanitizeMemoryContent } from './text.js'
 import type {
+  EmbeddingStatus,
   MemoryBackup,
   MemoryExport,
   MemoryMeta,
   MemoryRecord,
   MemoryStatus,
+  MemoryVector,
   OrganizeChange,
   RawTurn,
   StoredSessionSummary,
 } from './types.js'
 
 export const MEMORY_DB_NAME = 'chat-demo-memory'
-export const MEMORY_SCHEMA_VERSION = 1
+export const MEMORY_SCHEMA_VERSION = 2
 export const DEFAULT_MEMORY_THRESHOLD = 90
 
 const META_KEY = 'meta'
@@ -22,6 +24,8 @@ const DEFAULT_META: MemoryMeta = {
   threshold: DEFAULT_MEMORY_THRESHOLD,
   last_compact_at: null,
 }
+
+const EMBEDDING_STATUSES: readonly EmbeddingStatus[] = ['ok', 'stale', 'missing', 'failed']
 
 interface MemoryDB extends DBSchema {
   /** 原始对话，只追加；主键 turn_id。 */
@@ -40,6 +44,34 @@ interface MemoryDB extends DBSchema {
   meta: { key: string; value: MemoryMeta }
   /** 整理前自动备份，backup_id 形如 memories_backup_<timestamp>。 */
   memories_backup: { key: string; value: MemoryBackup }
+  /** 可插拔向量索引，主键 memory_id；重建时覆盖，不物理删除。 */
+  memory_vectors: { key: string; value: MemoryVector }
+}
+
+/** 兼容第一阶段旧记录与旧备份：补齐 embedding 字段，不改已有业务字段。 */
+export const normalizeMemoryRecord = (value: MemoryRecord): MemoryRecord => {
+  const raw = value as MemoryRecord & {
+    embedding_status?: EmbeddingStatus
+    embedding_model?: string | null
+    embedding_dim?: number | null
+    embedding_updated_at?: number | null
+  }
+  const status = EMBEDDING_STATUSES.includes(raw.embedding_status as EmbeddingStatus)
+    ? (raw.embedding_status as EmbeddingStatus)
+    : 'missing'
+  return {
+    ...raw,
+    embedding_status: status,
+    embedding_model: typeof raw.embedding_model === 'string' ? raw.embedding_model : null,
+    embedding_dim:
+      typeof raw.embedding_dim === 'number' && Number.isFinite(raw.embedding_dim)
+        ? raw.embedding_dim
+        : null,
+    embedding_updated_at:
+      typeof raw.embedding_updated_at === 'number' && Number.isFinite(raw.embedding_updated_at)
+        ? raw.embedding_updated_at
+        : null,
+  }
 }
 
 const parseSummary = (turn: RawTurn): StoredSessionSummary | null => {
@@ -67,7 +99,7 @@ const parseSummary = (turn: RawTurn): StoredSessionSummary | null => {
   }
 }
 
-/** IndexedDB 封装：raw_turns / memories / meta 以及整理备份。 */
+/** IndexedDB 封装：raw_turns / memories / meta / memories_backup / memory_vectors。 */
 export class MemoryStore {
   private dbPromise: Promise<IDBPDatabase<MemoryDB>> | null = null
 
@@ -94,6 +126,9 @@ export class MemoryStore {
           if (!db.objectStoreNames.contains('memories_backup')) {
             db.createObjectStore('memories_backup', { keyPath: 'backup_id' })
           }
+          if (!db.objectStoreNames.contains('memory_vectors')) {
+            db.createObjectStore('memory_vectors', { keyPath: 'memory_id' })
+          }
         },
       }).catch((error: unknown) => {
         this.dbPromise = null
@@ -107,13 +142,34 @@ export class MemoryStore {
     const db = await this.getDB()
     const meta = await db.get('meta', META_KEY)
     if (!meta) {
-      await db.put('meta', DEFAULT_META, META_KEY)
+      await db.put('meta', { ...DEFAULT_META }, META_KEY)
+    } else if (meta.schema_version !== MEMORY_SCHEMA_VERSION) {
+      await db.put('meta', { ...meta, schema_version: MEMORY_SCHEMA_VERSION }, META_KEY)
     }
+    const tx = db.transaction('memories', 'readwrite')
+    await Promise.all([
+      (async () => {
+        const all = await tx.store.getAll()
+        for (const memory of all) {
+          const normalized = normalizeMemoryRecord(memory)
+          if (
+            memory.embedding_status !== normalized.embedding_status ||
+            memory.embedding_model !== normalized.embedding_model ||
+            memory.embedding_dim !== normalized.embedding_dim ||
+            memory.embedding_updated_at !== normalized.embedding_updated_at
+          ) {
+            await tx.store.put(normalized)
+          }
+        }
+      })(),
+      tx.done,
+    ])
   }
 
   async getMeta(): Promise<MemoryMeta> {
     const db = await this.getDB()
-    return (await db.get('meta', META_KEY)) ?? { ...DEFAULT_META }
+    const meta = (await db.get('meta', META_KEY)) ?? { ...DEFAULT_META }
+    return { ...meta, schema_version: MEMORY_SCHEMA_VERSION }
   }
 
   async updateMeta(patch: Partial<MemoryMeta>): Promise<MemoryMeta> {
@@ -179,30 +235,35 @@ export class MemoryStore {
     const memories = status
       ? await db.getAllFromIndex('memories', 'status', status)
       : await db.getAll('memories')
-    return memories.sort((a, b) => b.updated_at - a.updated_at || b.created_at - a.created_at)
+    return memories
+      .map(normalizeMemoryRecord)
+      .sort((a, b) => b.updated_at - a.updated_at || b.created_at - a.created_at)
   }
 
   async getMemory(id: string): Promise<MemoryRecord | undefined> {
-    return (await this.getDB()).get('memories', id)
+    const memory = await (await this.getDB()).get('memories', id)
+    return memory ? normalizeMemoryRecord(memory) : undefined
   }
 
   /** 相同 type + 正文的 active 卡片去重；重复时保留原 source_turn_id，仅提升置信度/更新时间和 TTL。 */
   async addMemory(memory: MemoryRecord): Promise<MemoryRecord> {
     const db = await this.getDB()
     const tx = db.transaction('memories', 'readwrite')
-    let saved = memory
+    let saved = normalizeMemoryRecord(memory)
     await Promise.all([
       (async () => {
         const all = await tx.store.getAll()
         const key = sanitizeMemoryContent(memory.content).toLowerCase()
-        const existing = all.find(
-          (item) =>
-            item.status === 'active' &&
-            item.type === memory.type &&
-            sanitizeMemoryContent(item.content).toLowerCase() === key
-        )
+        const existing = all
+          .map(normalizeMemoryRecord)
+          .find(
+            (item) =>
+              item.status === 'active' &&
+              item.type === memory.type &&
+              sanitizeMemoryContent(item.content).toLowerCase() === key
+          )
         if (existing) {
-          saved = {
+          const next = normalizeMemoryRecord({
             ...existing,
             score: Math.max(existing.score, memory.score) as MemoryRecord['score'],
             confidence: Math.max(existing.confidence, memory.confidence),
@@ -213,11 +274,12 @@ export class MemoryStore {
                 : memory.ttl === null
                   ? existing.ttl
                   : Math.max(existing.ttl, memory.ttl),
-          }
-          await tx.store.put(saved)
+          })
+          saved = next
+          await tx.store.put(next)
           return
         }
-        await tx.store.put(memory)
+        await tx.store.put(saved)
       })(),
       tx.done,
     ])
@@ -233,16 +295,21 @@ export class MemoryStore {
     let updated: MemoryRecord | undefined
     await Promise.all([
       (async () => {
-        const current = await tx.store.get(id)
-        if (!current) {
+        const raw = await tx.store.get(id)
+        if (!raw) {
           return
         }
-        updated = {
+        const current = normalizeMemoryRecord(raw)
+        const content =
+          patch.content !== undefined ? sanitizeMemoryContent(patch.content) : undefined
+        const contentChanged = content !== undefined && content !== current.content
+        updated = normalizeMemoryRecord({
           ...current,
           ...patch,
-          ...(patch.content !== undefined ? { content: sanitizeMemoryContent(patch.content) } : {}),
+          ...(content !== undefined ? { content } : {}),
+          ...(contentChanged ? { embedding_status: 'missing' as const } : {}),
           updated_at: Date.now(),
-        }
+        })
         await tx.store.put(updated)
       })(),
       tx.done,
@@ -260,10 +327,11 @@ export class MemoryStore {
     let updated: MemoryRecord | undefined
     await Promise.all([
       (async () => {
-        const current = await tx.store.get(id)
-        if (!current) {
+        const raw = await tx.store.get(id)
+        if (!raw) {
           return
         }
+        const current = normalizeMemoryRecord(raw)
         updated = {
           ...current,
           status,
@@ -294,7 +362,7 @@ export class MemoryStore {
       (async () => {
         const all = await tx.store.getAll()
         const now = Date.now()
-        for (const memory of all) {
+        for (const memory of all.map(normalizeMemoryRecord)) {
           if (memory.status === 'active') {
             await tx.store.put({ ...memory, status: 'archived', updated_at: now })
           }
@@ -313,7 +381,7 @@ export class MemoryStore {
     const backup: MemoryBackup = {
       backup_id: `memories_backup_${now}`,
       created_at: now,
-      memories: memories.map((memory) => ({ ...memory })),
+      memories: memories.map((memory) => ({ ...normalizeMemoryRecord(memory) })),
       meta: { ...meta },
     }
     await db.put('memories_backup', backup)
@@ -329,7 +397,7 @@ export class MemoryStore {
     return (await this.listBackups())[0]
   }
 
-  /** 回滚只恢复备份里的记忆卡内容/状态和 meta，不触碰 raw_turns。 */
+  /** 回滚只恢复备份里的记忆卡内容/状态和 meta，不触碰 raw_turns；兼容旧备份缺少 embedding 字段。 */
   async restoreBackup(backupId: string): Promise<boolean> {
     const db = await this.getDB()
     const tx = db.transaction(['memories', 'meta', 'memories_backup'], 'readwrite')
@@ -341,9 +409,20 @@ export class MemoryStore {
           return
         }
         for (const memory of backup.memories) {
-          await tx.objectStore('memories').put(memory)
+          const restoredMemory = normalizeMemoryRecord(memory)
+          const currentRaw = await tx.objectStore('memories').get(restoredMemory.id)
+          const current = currentRaw ? normalizeMemoryRecord(currentRaw) : undefined
+          await tx
+            .objectStore('memories')
+            .put(
+              current && current.content !== restoredMemory.content
+                ? { ...restoredMemory, embedding_status: 'missing' }
+                : restoredMemory
+            )
         }
-        await tx.objectStore('meta').put(backup.meta, META_KEY)
+        await tx
+          .objectStore('meta')
+          .put({ ...backup.meta, schema_version: MEMORY_SCHEMA_VERSION }, META_KEY)
         restored = true
       })(),
       tx.done,
@@ -362,16 +441,108 @@ export class MemoryStore {
     await Promise.all([
       (async () => {
         const all = await tx.objectStore('memories').getAll()
-        result = applyOrganizeToMemories(all, changes, now)
+        result = applyOrganizeToMemories(all.map(normalizeMemoryRecord), changes, now).map(
+          normalizeMemoryRecord
+        )
         for (const memory of result) {
           await tx.objectStore('memories').put(memory)
         }
         const meta = (await tx.objectStore('meta').get(META_KEY)) ?? { ...DEFAULT_META }
-        await tx.objectStore('meta').put({ ...meta, last_compact_at: now }, META_KEY)
+        await tx
+          .objectStore('meta')
+          .put({ ...meta, schema_version: MEMORY_SCHEMA_VERSION, last_compact_at: now }, META_KEY)
       })(),
       tx.done,
     ])
     return result
+  }
+
+  async listVectors(): Promise<MemoryVector[]> {
+    return (await this.getDB()).getAll('memory_vectors')
+  }
+
+  async getVector(memoryId: string): Promise<MemoryVector | undefined> {
+    return (await this.getDB()).get('memory_vectors', memoryId)
+  }
+
+  /** 同一事务写入向量并回写记忆卡状态；覆盖旧向量，不删除任何记录。 */
+  async putMemoryVectors(vectors: readonly MemoryVector[]): Promise<void> {
+    if (vectors.length === 0) {
+      return
+    }
+    const db = await this.getDB()
+    const tx = db.transaction(['memories', 'memory_vectors'], 'readwrite')
+    await Promise.all([
+      (async () => {
+        for (const vector of vectors) {
+          const raw = await tx.objectStore('memories').get(vector.memory_id)
+          if (!raw) {
+            continue
+          }
+          const memory = normalizeMemoryRecord(raw)
+          await tx.objectStore('memory_vectors').put({
+            ...vector,
+            vector: [...vector.vector],
+          })
+          await tx.objectStore('memories').put({
+            ...memory,
+            embedding_status: 'ok',
+            embedding_model: vector.model,
+            embedding_dim: vector.dim,
+            embedding_updated_at: vector.updated_at,
+          })
+        }
+      })(),
+      tx.done,
+    ])
+  }
+
+  /** 模型/维度变化时只标记 stale，旧向量仍留在 memory_vectors 中可被重建覆盖。 */
+  async markEmbeddingsStale(): Promise<number> {
+    const db = await this.getDB()
+    const tx = db.transaction('memories', 'readwrite')
+    let changed = 0
+    await Promise.all([
+      (async () => {
+        const all = await tx.store.getAll()
+        for (const raw of all) {
+          const memory = normalizeMemoryRecord(raw)
+          if (memory.embedding_status === 'ok') {
+            await tx.store.put({ ...memory, embedding_status: 'stale' })
+            changed += 1
+          }
+        }
+      })(),
+      tx.done,
+    ])
+    return changed
+  }
+
+  async markEmbeddingsFailed(memoryIds: readonly string[]): Promise<void> {
+    if (memoryIds.length === 0) {
+      return
+    }
+    const db = await this.getDB()
+    const tx = db.transaction('memories', 'readwrite')
+    await Promise.all([
+      (async () => {
+        for (const id of memoryIds) {
+          const raw = await tx.store.get(id)
+          if (!raw) {
+            continue
+          }
+          const memory = normalizeMemoryRecord(raw)
+          await tx.store.put({
+            ...memory,
+            embedding_status: 'failed',
+            embedding_model: null,
+            embedding_dim: null,
+            embedding_updated_at: null,
+          })
+        }
+      })(),
+      tx.done,
+    ])
   }
 
   async exportData(): Promise<MemoryExport> {
@@ -386,7 +557,7 @@ export class MemoryStore {
       schema_version: MEMORY_SCHEMA_VERSION,
       exported_at: Date.now(),
       meta,
-      memories,
+      memories: memories.map(normalizeMemoryRecord),
       raw_turns: rawTurns,
       backups,
     }

@@ -12,6 +12,23 @@ export type MemoryScore = 0 | 50 | 80 | 95
 export type MemoryStatus = 'active' | 'archived' | 'superseded'
 export type RawTurnRole = 'user' | 'assistant' | 'summary'
 
+export type EmbeddingProvider = 'openai-compatible' | 'ollama' | 'custom'
+export type EmbeddingStatus = 'ok' | 'stale' | 'missing' | 'failed'
+export type RecallSource = 'vector' | 'keyword' | 'both'
+
+/** embedding_config：仅保存在本机 localStorage，不进入备份/导出/日志。 */
+export type EmbeddingConfig = {
+  enabled: boolean
+  provider: EmbeddingProvider
+  base_url: string
+  api_key: string
+  model: string
+  dimensions: number
+  batch_size: number
+  timeout_ms: number
+  send_memory_content: boolean
+}
+
 /** raw_turns：只追加，不更新、不删除。eval_raw 保存评估块原文，content 保存剥离后的正文。 */
 export type RawTurn = {
   turn_id: string
@@ -34,6 +51,18 @@ export type MemoryRecord = {
   updated_at: number
   ttl: number | null
   superseded_by: string | null
+  embedding_model: string | null
+  embedding_dim: number | null
+  embedding_updated_at: number | null
+  embedding_status: EmbeddingStatus
+}
+
+export type MemoryVector = {
+  memory_id: string
+  vector: number[]
+  model: string
+  dim: number
+  updated_at: number
 }
 
 /** meta 单例记录，主键固定为 'meta' */
@@ -71,6 +100,7 @@ export type RecallLogEntry = {
   type: MemoryStoredType
   source_turn_id: string
   tokens: number
+  source: RecallSource
 }
 
 export type RecallLog = {
@@ -82,6 +112,7 @@ export type RecallLog = {
   tokens: number
   entries: RecallLogEntry[]
   omitted: number
+  degradation_reason: string | null
 }
 
 export type OrganizeAction = 'merge' | 'demote' | 'archive'

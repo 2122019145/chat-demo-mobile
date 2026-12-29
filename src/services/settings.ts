@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { TtsVoice } from './api/speech.js'
 import type { ChatModel } from './api/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
+import type { EmbeddingConfig, EmbeddingProvider } from './memory/types.js'
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -33,6 +34,7 @@ type Settings = {
   memoryEnabled: boolean
   memoryThreshold: number
   memoryRecallBudget: number
+  embeddingConfig: EmbeddingConfig
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -51,6 +53,7 @@ const KEYS = {
   memoryEnabled: 'chat-demo:cross-session-memory',
   memoryThreshold: 'chat-demo:memory-threshold',
   memoryRecallBudget: 'chat-demo:memory-recall-budget',
+  embeddingConfig: 'chat-demo:embedding-config',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -167,7 +170,8 @@ const readCustomEndpoints = (raw: string | null): CustomEndpoints => {
   }
 }
 
-const initialCustomEndpoints = (): CustomEndpoints => readCustomEndpoints(read(KEYS.customEndpoints))
+const initialCustomEndpoints = (): CustomEndpoints =>
+  readCustomEndpoints(read(KEYS.customEndpoints))
 
 const initialDeepseekModel = (): ChatModel =>
   read(KEYS.deepseekModel) === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash'
@@ -182,6 +186,58 @@ const initialMemoryRecallBudget = (): number => {
   return Number.isFinite(value) && value >= 100 && value <= 8000 ? value : 1200
 }
 
+export const DEFAULT_EMBEDDING_CONFIG: EmbeddingConfig = {
+  enabled: false,
+  provider: 'openai-compatible',
+  base_url: '',
+  api_key: '',
+  model: '',
+  dimensions: 0,
+  batch_size: 8,
+  timeout_ms: 15000,
+  send_memory_content: false,
+}
+
+const EMBEDDING_PROVIDERS: readonly EmbeddingProvider[] = ['openai-compatible', 'ollama', 'custom']
+
+const clampInt = (value: unknown, fallback: number, min: number, max: number): number => {
+  const number = Number(value)
+  if (!Number.isFinite(number)) {
+    return fallback
+  }
+  return Math.min(max, Math.max(min, Math.round(number)))
+}
+
+export const normalizeEmbeddingConfig = (value: unknown): EmbeddingConfig => {
+  const source = isRecord(value) ? value : {}
+  const provider = EMBEDDING_PROVIDERS.includes(source.provider as EmbeddingProvider)
+    ? (source.provider as EmbeddingProvider)
+    : DEFAULT_EMBEDDING_CONFIG.provider
+  return {
+    enabled: source.enabled === true,
+    provider,
+    base_url: readString(source, 'base_url').trim(),
+    api_key: readString(source, 'api_key').trim(),
+    model: readString(source, 'model').trim(),
+    dimensions: clampInt(source.dimensions, DEFAULT_EMBEDDING_CONFIG.dimensions, 0, 8192),
+    batch_size: clampInt(source.batch_size, DEFAULT_EMBEDDING_CONFIG.batch_size, 1, 64),
+    timeout_ms: clampInt(source.timeout_ms, DEFAULT_EMBEDDING_CONFIG.timeout_ms, 1000, 120000),
+    send_memory_content: source.send_memory_content === true,
+  }
+}
+
+const initialEmbeddingConfig = (): EmbeddingConfig => {
+  const raw = read(KEYS.embeddingConfig)
+  if (!raw) {
+    return { ...DEFAULT_EMBEDDING_CONFIG }
+  }
+  try {
+    return normalizeEmbeddingConfig(JSON.parse(raw))
+  } catch {
+    return { ...DEFAULT_EMBEDDING_CONFIG }
+  }
+}
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
   customEndpoints: initialCustomEndpoints(),
@@ -191,6 +247,7 @@ export const useSettings = create<Settings>(() => ({
   memoryEnabled: read(KEYS.memoryEnabled) === 'true',
   memoryThreshold: initialMemoryThreshold(),
   memoryRecallBudget: initialMemoryRecallBudget(),
+  embeddingConfig: initialEmbeddingConfig(),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -266,6 +323,14 @@ export const setMemoryRecallBudget = (memoryRecallBudget: number) => {
   write(KEYS.memoryRecallBudget, String(value))
   useSettings.setState({ memoryRecallBudget: value })
 }
+
+export const setEmbeddingConfig = (embeddingConfig: EmbeddingConfig) => {
+  const normalized = normalizeEmbeddingConfig(embeddingConfig)
+  write(KEYS.embeddingConfig, JSON.stringify(normalized))
+  useSettings.setState({ embeddingConfig: normalized })
+}
+
+export const getEmbeddingConfig = (): EmbeddingConfig => useSettings.getState().embeddingConfig
 
 export const setDeepseekModel = (deepseekModel: ChatModel) => {
   write(KEYS.deepseekModel, deepseekModel)
