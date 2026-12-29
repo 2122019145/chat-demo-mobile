@@ -8,6 +8,7 @@ A mobile-first chat demo powered by the DeepSeek API, packaged as both a static 
 
 - **Mobile-first UI**: responsive layout, 300px slide-in drawer, session search, time-based grouping (Today / Yesterday / Last 7 days / by month), two-column settings navigation, and a live audio spectrum in the input bar while recording.
 - **Model selection & API access**: switch between `deepseek-flash` and `deepseek-v4-pro`, view your DeepSeek API key usage and balance, and open the official pricing page. When `deepseek-v4-pro` is selected, an optional **Use v4.1-flash for image understanding** toggle transcribes attached images via `deepseek-flash` before sending them to the model.
+- **Voice call**: tap the phone icon for a full-screen call — VAD-based segmented live transcription (official ASR) → streaming replies from `deepseek-flash`, `deepseek-v4-pro`, or a custom model → TTS playback. Supports switching models mid-call, mute, interruption, and continuous conversation; prompts for an official API Key if none is set.
 - **Customize your agent**: set a system prompt and enable cross-session memory (with a clear-memory action).
 - **Advanced options (custom OpenAI-compatible endpoints)**: independently configure the text LLM, TTS, and web search services. The TTS endpoint is called with `response_format: "pcm"` and expects 24 kHz mono 16-bit PCM audio.
 - **Chat**: streaming replies, deep thinking, smart search, link reading with source citations, stop/continue generation, message editing and branching.

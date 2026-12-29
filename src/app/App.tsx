@@ -25,6 +25,8 @@ import { stopReadAloud } from '../services/speech/readAloud.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider, useMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
+import { VoiceCallOverlay } from '../components/voiceCall/VoiceCallOverlay.js'
+import { useVoiceCall } from '../components/voiceCall/voiceCallState.js'
 import styles from './App.module.css'
 
 export const App = () => {
@@ -51,6 +53,7 @@ export const App = () => {
   )
   const activeId = useChatStore((state) => state.activeId)
   const mobileSiderOpen = useMobileSider((state) => state.open)
+  const voiceCallOpen = useVoiceCall((state) => state.open)
 
   usePreventPageScroll(isMobile)
 
@@ -135,6 +138,7 @@ export const App = () => {
         <SearchPanel />
       </div>
       <SettingsDialog />
+      {voiceCallOpen ? <VoiceCallOverlay /> : null}
       <Toast />
     </>
   )

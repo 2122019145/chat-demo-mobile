@@ -6,10 +6,13 @@ import {
 } from '../base/icons.js'
 import { useTranslate } from '../../i18n/index.js'
 import { newChat } from '../../services/chat/store.js'
+import { useSettings } from '../../services/settings.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
 import { showToast } from '../base/toastState.js'
+import { openSettings } from '../settings/settingsDialogState.js'
 import { openMobileSider } from '../sider/mobileSiderState.js'
+import { openVoiceCall } from '../voiceCall/voiceCallState.js'
 import styles from './MobileHeader.module.css'
 
 /** 移动端顶栏：左侧菜单打开侧边栏，右侧语音通话、朗读与开启新对话 */
@@ -31,7 +34,14 @@ export const MobileHeader = ({ title }: { title?: string }) => {
           tone="primary"
           icon={<IconPhoneOutline20 />}
           aria-label={t('voiceCall')}
-          onClick={() => showToast(t('voiceCallUnsupported'))}
+          onClick={() => {
+            if (!useSettings.getState().apiKey) {
+              openSettings('model')
+              showToast(t('voiceCallNeedsApiKey'))
+              return
+            }
+            openVoiceCall()
+          }}
         />
         <IconButton
           size="xl"
