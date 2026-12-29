@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { useState } from 'react'
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import {
   applyOrganizeProposal,
   archiveMemory,
@@ -15,14 +15,33 @@ import {
   updateMemoryThreshold,
   useMemory,
 } from '../../services/memory.js'
-import type { MemoryRecord, MemoryStatus, OrganizeChange } from '../../services/memory/types.js'
+import type {
+  MemoryRecord,
+  MemoryStatus,
+  OrganizeChange,
+  RecallSource,
+} from '../../services/memory/types.js'
 import { setMemoryEnabled, useSettings } from '../../services/settings.js'
 import { Button } from '../base/Button.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import { EmbeddingSettings } from './EmbeddingSettings.js'
 import styles from './Settings.module.css'
 
 const STATUS_ORDER: Record<MemoryStatus, number> = { active: 0, archived: 1, superseded: 2 }
+
+const DEGRADE_KEYS: Record<string, TranslationKey> = {
+  embedding_disabled: 'settingsMemoryDegrade_embedding_disabled',
+  embedding_not_configured: 'settingsMemoryDegrade_embedding_not_configured',
+  send_memory_content_off: 'settingsMemoryDegrade_send_memory_content_off',
+  no_vectors: 'settingsMemoryDegrade_no_vectors',
+  vectors_stale: 'settingsMemoryDegrade_vectors_stale',
+  vectors_failed: 'settingsMemoryDegrade_vectors_failed',
+  embedding_timeout: 'settingsMemoryDegrade_embedding_timeout',
+  embedding_request_failed: 'settingsMemoryDegrade_embedding_request_failed',
+  dimension_mismatch: 'settingsMemoryDegrade_dimension_mismatch',
+  empty_query: 'settingsMemoryDegrade_empty_query',
+}
 
 const formatTime = (timestamp: number) => new Date(timestamp).toLocaleString()
 
@@ -38,6 +57,7 @@ const MemoryRow = ({ memory }: { memory: MemoryRecord }) => {
       : memory.status === 'archived'
         ? 'settingsMemoryArchived'
         : 'settingsMemorySuperseded'
+  const vectorStatusKey = `settingsMemoryVector_${memory.embedding_status}` as const
   const save = async () => {
     if (!draft.trim()) {
       return
@@ -57,6 +77,20 @@ const MemoryRow = ({ memory }: { memory: MemoryRecord }) => {
         </span>
         <span className={styles.memoryBadge}>score {memory.score}</span>
         <span className={styles.memoryBadge}>{t(statusKey)}</span>
+        <span
+          className={clsx(
+            styles.memoryBadge,
+            styles.memoryVectorBadge,
+            memory.embedding_status === 'stale' && styles.memoryVectorStale,
+            memory.embedding_status === 'failed' && styles.memoryVectorFailed
+          )}
+          title={t('settingsMemoryVectorLabel')}
+        >
+          {t('settingsMemoryVectorLabel')}: {t(vectorStatusKey)}
+          {memory.embedding_model ? ` · ${memory.embedding_model}` : ''}
+          {memory.embedding_dim ? ` · ${memory.embedding_dim}d` : ''}
+          {memory.embedding_updated_at ? ` · ${formatTime(memory.embedding_updated_at)}` : ''}
+        </span>
         <span className={styles.memorySource} title={memory.source_turn_id}>
           {t('settingsMemorySource')}: {memory.source_turn_id}
         </span>
@@ -151,6 +185,13 @@ const ChangeRow = ({ change }: { change: OrganizeChange }) => {
   )
 }
 
+const hitLabelKey = (source?: RecallSource): TranslationKey =>
+  source === 'vector'
+    ? 'settingsMemoryHitVector'
+    : source === 'both'
+      ? 'settingsMemoryHitBoth'
+      : 'settingsMemoryHitKeyword'
+
 const RecallLogs = () => {
   const t = useTranslate()
   const recallLogs = useMemory((state) => state.recallLogs)
@@ -161,21 +202,38 @@ const RecallLogs = () => {
         <div className={styles.memoryCount}>{t('settingsMemoryRecallEmpty')}</div>
       ) : (
         <div className={styles.recallList}>
-          {recallLogs.slice(0, 5).map((log) => (
-            <div key={log.id} className={styles.recallRow}>
-              <div>
-                {formatTime(log.created_at)} ·{' '}
-                {t('settingsMemoryRecallLine', {
-                  tokens: log.tokens,
-                  budget: log.budget,
-                  count: log.entries.length,
-                })}
+          {recallLogs.slice(0, 5).map((log) => {
+            const degradeKey = log.degradation_reason
+              ? DEGRADE_KEYS[log.degradation_reason]
+              : undefined
+            return (
+              <div key={log.id} className={styles.recallRow}>
+                <div>
+                  {formatTime(log.created_at)} ·{' '}
+                  {t('settingsMemoryRecallLine', {
+                    tokens: log.tokens,
+                    budget: log.budget,
+                    count: log.entries.length,
+                  })}
+                </div>
+                <div className={styles.memorySource}>
+                  {log.entries
+                    .map(
+                      (entry) =>
+                        `[${entry.type} | ${entry.source_turn_id} | ${t(hitLabelKey(entry.source))}]`
+                    )
+                    .join(' ')}
+                </div>
+                {log.degradation_reason ? (
+                  <div className={styles.memorySource}>
+                    {t('settingsMemoryRecallDegraded', {
+                      reason: degradeKey ? t(degradeKey) : log.degradation_reason,
+                    })}
+                  </div>
+                ) : null}
               </div>
-              <div className={styles.memorySource}>
-                {log.entries.map((entry) => `[${entry.type} | ${entry.source_turn_id}]`).join(' ')}
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </details>
@@ -245,6 +303,8 @@ const MemoryLibrary = () => {
           />
         </label>
       </div>
+
+      <EmbeddingSettings />
 
       {proposal ? (
         <div className={styles.memoryPanel}>
