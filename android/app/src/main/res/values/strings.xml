@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">chat demo</string>
+    <string name="file_chooser_title">选择文件</string>
+</resources>

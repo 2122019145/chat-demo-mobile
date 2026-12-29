@@ -67,19 +67,19 @@
 
 @media not all and (min-width: 768px) {
   .item {
-    height: 44px;
-    padding: 11px 6px 11px 12px;
+    height: 48px;
+    padding: 12px 6px 12px 10px;
     border-radius: 16px;
     font-size: 16px;
   }
 
   .title {
-    line-height: 22px;
+    line-height: 24px;
   }
 
   .renameInput {
-    height: 44px;
-    padding: 0 12px;
+    height: 48px;
+    padding: 0 10px;
     border-radius: 16px;
     font-size: 16px;
   }

@@ -64,7 +64,13 @@
     position: relative;
     bottom: auto;
     flex-shrink: 0;
+    width: 100%;
+    max-width: none;
     margin: 0 auto;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding: 0 12px calc(env(safe-area-inset-bottom) + 8px);
+  }
+
+  .caveat {
+    display: none;
   }
 }

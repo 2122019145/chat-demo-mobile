@@ -1,6 +1,9 @@
 node_modules/
 dist/
 build/
+android/debug.keystore
+android/tools/
+android/app/src/main/assets/www/
 .pnpm-store/
 .cache/
 *.log

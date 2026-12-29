@@ -223,6 +223,7 @@
   .wrapper {
     flex-shrink: 0;
     max-height: calc(var(--app-viewport-height, 100dvh) - 120px);
+    border-radius: 28px;
   }
 
   .textareaWrapper {
@@ -232,6 +233,62 @@
   .attachments,
   .functionRow {
     flex-shrink: 0;
+  }
+
+  .textarea,
+  .mirror {
+    min-height: calc(var(--line-height) * 1.5 + var(--input-padding-top));
+    padding: 14px 16px 0 18px;
+  }
+
+  .functionRow {
+    gap: 8px;
+    margin-top: 2px;
+    padding: 8px 12px 12px;
+  }
+
+  .toggles {
+    gap: 8px;
+  }
+
+  .toggle {
+    height: 34px;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 14px;
+  }
+
+  .toggle svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .right {
+    gap: 8px;
+  }
+
+  .right .roundButton {
+    box-sizing: border-box;
+    width: 40px;
+    height: 40px;
+    border: 1.5px solid var(--dsw-alias-label-primary);
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .right .roundButton svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .right .sendButton {
+    width: 40px;
+    height: 40px;
+    margin-left: 0;
+  }
+
+  .right .sendButton svg {
+    width: 18px;
+    height: 18px;
   }
 }
 

@@ -16,6 +16,19 @@
   padding: 0 32px 64px;
 }
 
+.logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--dsw-alias-brand-primary);
+}
+
+.logo svg {
+  width: 40px;
+  height: 40px;
+}
+
 .greeting {
   display: flex;
   align-items: center;
@@ -47,22 +60,23 @@
     justify-content: flex-end;
     max-width: none;
     margin: 0;
-    padding: 0 16px env(safe-area-inset-bottom);
+    padding: 0 12px calc(env(safe-area-inset-bottom) + 8px);
+  }
+
+  .logo {
+    margin-top: auto;
+    margin-bottom: 22px;
   }
 
   .greeting {
     flex-shrink: 0;
-    margin: auto 0;
+    margin: 0 0 auto;
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 600;
   }
 
   .caveat {
-    flex-shrink: 0;
-    width: 100%;
-    padding: 6px 0;
-    font-size: 11px;
-    line-height: 16px;
-    text-align: center;
-    color: var(--dsw-alias-label-tertiary);
-    user-select: none;
+    display: none;
   }
 }

@@ -16,6 +16,10 @@ declare const styles: {
   readonly "collapsedGroup": string;
   readonly "drawer": string;
   readonly "drawerMask": string;
+  readonly "mobileTop": string;
+  readonly "searchBox": string;
+  readonly "searchInput": string;
+  readonly "empty": string;
   readonly "mobile": string;
 };
 export = styles;

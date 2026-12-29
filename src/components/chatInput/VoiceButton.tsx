@@ -1,6 +1,7 @@
 import clsx from 'clsx'
+import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
-import { IconMicFill16, IconMicOutline16 } from '../base/icons.js'
+import { IconMicFill16, IconMicOutline16, IconVoiceWaveOutline20 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
 import type { VoiceInputStatus } from './useVoiceInput.js'
 import styles from './VoiceButton.module.css'
@@ -25,6 +26,7 @@ export const VoiceButton = ({
   onClick: () => void
 }) => {
   const t = useTranslate()
+  const isMobile = useIsMobile()
   const recording = status === 'recording'
 
   const label = disabled
@@ -68,6 +70,8 @@ export const VoiceButton = ({
             </span>
           ) : status === 'transcribing' ? (
             <span className={styles.loading} />
+          ) : isMobile ? (
+            <IconVoiceWaveOutline20 />
           ) : (
             <IconMicOutline16 />
           )}

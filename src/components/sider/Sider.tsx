@@ -1,7 +1,12 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconPanelLeftOutline16, IconSettingsOutline16, NewChatIcon } from '../base/icons.js'
+import {
+  IconPanelLeftOutline16,
+  IconSearchOutline16,
+  IconSettingsOutline16,
+  NewChatIcon,
+} from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -21,7 +26,19 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
   const [now, setNow] = useState(Date.now)
-  const groups = useMemo(() => groupSessions(sessions, now, t), [sessions, now, t])
+  const [query, setQuery] = useState('')
+  const filteredSessions = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    return keyword
+      ? sessions.filter((session) =>
+          (session.title || t('untitledChat')).toLowerCase().includes(keyword)
+        )
+      : sessions
+  }, [sessions, query, t])
+  const groups = useMemo(
+    () => groupSessions(filteredSessions, now, t),
+    [filteredSessions, now, t]
+  )
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -51,30 +68,53 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 
   return (
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
-      <div className={styles.top}>
-        <div className={styles.appName}>{t('appName')}</div>
-        <IconButton
-          size="m"
-          icon={<IconPanelLeftOutline16 />}
-          tooltip={t('collapseSiderbarButton')}
-          tooltipPlacement="bottom"
-          onClick={() => (mobile ? closeMobileSider() : setSiderCollapsed(true))}
-        />
-      </div>
-      <button
-        type="button"
-        className={styles.newChat}
-        onClick={() => {
-          newChat()
-          closeMobileSider()
-        }}
-      >
-        <span className={styles.newChatIcon}>
-          <NewChatIcon />
-        </span>
-        {t('newChat')}
-      </button>
+      {mobile ? (
+        <div className={styles.mobileTop}>
+          <label className={styles.searchBox}>
+            <IconSearchOutline16 />
+            <input
+              type="text"
+              className={styles.searchInput}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t('searchSessionsPlaceholder')}
+              aria-label={t('searchSessionsPlaceholder')}
+              enterKeyHint="search"
+              autoComplete="off"
+            />
+          </label>
+        </div>
+      ) : (
+        <>
+          <div className={styles.top}>
+            <div className={styles.appName}>{t('appName')}</div>
+            <IconButton
+              size="m"
+              icon={<IconPanelLeftOutline16 />}
+              tooltip={t('collapseSiderbarButton')}
+              tooltipPlacement="bottom"
+              onClick={() => setSiderCollapsed(true)}
+            />
+          </div>
+          <button
+            type="button"
+            className={styles.newChat}
+            onClick={() => {
+              newChat()
+              closeMobileSider()
+            }}
+          >
+            <span className={styles.newChatIcon}>
+              <NewChatIcon />
+            </span>
+            {t('newChat')}
+          </button>
+        </>
+      )}
       <div className={styles.listWrap}>
+        {query.trim() && groups.length === 0 ? (
+          <div className={styles.empty}>{t('sessionSearchNoResult')}</div>
+        ) : null}
         <div className={styles.list}>
           {groups.map((group) => (
             <div key={group.key} className={styles.section}>

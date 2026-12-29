@@ -4,8 +4,11 @@ import { useSettings } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconButton } from '../base/IconButton.js'
 import { useApiKeyForm } from './useApiKeyForm.js'
+import { DeepSeekUsage } from './DeepSeekUsage.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './Settings.module.css'
+
+const CREATE_API_KEY_URL = 'https://platform.deepseek.com/'
 
 /** API Key 的编辑状态：输入框与移动端底部的「确定」按钮共用 */
 export const useApiKeyEditor = () => {
@@ -78,6 +81,15 @@ export const ApiKeyField = ({ editor }: { editor: ApiKeyEditor }) => {
           </div>
         )}
         {showInput && form.error ? <div className={styles.error}>{form.error}</div> : null}
+        <a
+          className={styles.apiKeyCreate}
+          href={CREATE_API_KEY_URL}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {t('apiKeyCreateLink')}
+        </a>
+        {apiKey && !editing ? <DeepSeekUsage apiKey={apiKey} /> : null}
       </div>
     </div>
   )

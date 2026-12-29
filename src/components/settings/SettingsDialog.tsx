@@ -6,8 +6,10 @@ import {
   IconDownloadOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
+  IconLinkOutline16,
   IconLoadingOutline16,
   IconSettingsOutline16,
+  IconThinkOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
 import {
@@ -33,13 +35,17 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import { AgentSettings } from './AgentSettings.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
+import { CustomEndpointSettings } from './EndpointSettings.js'
+import { DeepSeekModelSetting } from './ModelSetting.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、导入、导出、删除）。
- * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
+ * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）、「定制你的agent」（系统提示词、跨会话记忆）、
+ * 「模型选择与api接入」（API Key、用量/余额、模型切换、高级选项）与「数据管理」（导入、导出、删除）。
+ * 桌面端为居中弹窗、左侧导航；移动端为底部弹层。
  */
 export const SettingsDialog = () => {
   const open = useSettingsDialog((state) => state.open)
@@ -52,6 +58,16 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     value: 'general',
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
+  },
+  {
+    value: 'agent',
+    label: 'settingDialogAsideAgentOptionLabel',
+    icon: <IconThinkOutline16 />,
+  },
+  {
+    value: 'model',
+    label: 'settingDialogAsideModelOptionLabel',
+    icon: <IconLinkOutline16 />,
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
 ]
@@ -107,9 +123,19 @@ const SettingsContent = ({
               <TtsVoiceSetting />
               <LocationSetting />
             </>
+          ) : section === 'agent' ? (
+            <AgentSettings />
+          ) : section === 'model' ? (
+            <>
+              <div className={styles.notice}>{t('settingsModelPageNotice')}</div>
+              <ApiKeyField editor={apiKeyEditor} />
+              {apiKeyEditor.apiKey ? <DeepSeekModelSetting /> : null}
+              <CustomEndpointSettings />
+              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+            </>
           ) : (
             <>
-              <ApiKeyField editor={apiKeyEditor} />
+              <div className={styles.notice}>{t('settingsDataPageNotice')}</div>
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -127,7 +153,6 @@ const SettingsContent = ({
                   </Button>
                 }
               />
-              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
             </>
           )}
         </div>

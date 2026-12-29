@@ -3,11 +3,17 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
+  IconPlusOutline20,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import {
+  setSearch,
+  setThinking,
+  supportsImageInput,
+  useSettings,
+} from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -26,7 +32,12 @@ import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
-import { ACCEPT, useUploads } from '../../services/attachments.js'
+import {
+  ACCEPT,
+  isImage,
+  resolveMimeType,
+  useUploads,
+} from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { VoiceButton } from './VoiceButton.js'
@@ -78,7 +89,16 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
       return
     }
-    const error = addDraftFiles(sessionId, files, useSettings.getState().apiKey ?? '')
+    const usable = supportsImageInput()
+      ? files
+      : files.filter((file) => !isImage(resolveMimeType(file)))
+    if (usable.length !== files.length) {
+      showToast(t('visionFlashRequired'))
+    }
+    if (usable.length === 0) {
+      return
+    }
+    const error = addDraftFiles(sessionId, usable, useSettings.getState().apiKey ?? '')
     if (error) {
       showToast(error)
     }
@@ -131,6 +151,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
   const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
+  const hasDraftContent = text.trim().length > 0 || attachments.length > 0
 
   const send = () => {
     if (
@@ -138,6 +159,10 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       voice.status !== 'idle' ||
       !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks)
     ) {
+      return
+    }
+    if (!supportsImageInput() && getDraft(sessionId).attachments.some((item) => item.isImage)) {
+      showToast(t('visionFlashRequired'))
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
@@ -151,6 +176,47 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       textareaRef.current?.focus()
     }
   }
+
+  const voiceButton = (
+    <VoiceButton
+      status={voice.status}
+      disabled={!voice.available}
+      seconds={voice.seconds}
+      onClick={() => {
+        if (
+          voice.status !== 'idle' ||
+          (!useChatStore.getState().importingHistory && ensureApiKey())
+        ) {
+          void voice.toggle()
+        }
+      }}
+    />
+  )
+  const stopButton =
+    streaming && sessionId ? (
+      <button
+        type="button"
+        className={styles.sendButton}
+        aria-label={t('chatInputStopButtonTooltip')}
+        onClick={() => {
+          stopReadAloud()
+          stopReply(sessionId)
+        }}
+      >
+        <IconStopFill16 />
+      </button>
+    ) : null
+  const sendButton = (
+    <button
+      type="button"
+      className={clsx(styles.sendButton, !canSend && styles.disabled)}
+      aria-label={t('send')}
+      aria-disabled={!canSend}
+      onClick={send}
+    >
+      <IconSendOutline16 />
+    </button>
+  )
 
   return (
     <div
@@ -166,7 +232,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         <textarea
           ref={textareaRef}
           className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
-          placeholder={t('chatInputPlaceholderChat')}
+          placeholder={t(isMobile ? 'chatInputPlaceholderMobile' : 'chatInputPlaceholderChat')}
           rows={2}
           // 移动端不自动聚焦，避免一打开就弹出键盘
           autoFocus={!isMobile}
@@ -228,27 +294,34 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </Tooltip>
         </div>
         <div className={styles.right}>
-          <VoiceButton
-            status={voice.status}
-            disabled={!voice.available}
-            seconds={voice.seconds}
-            onClick={() => {
-              if (
-                voice.status !== 'idle' ||
-                (!useChatStore.getState().importingHistory && ensureApiKey())
-              ) {
-                void voice.toggle()
-              }
-            }}
-          />
-          <IconButton
-            size="m"
-            tone="primary"
-            icon={<IconPaperclipOutline16 />}
-            tooltip={t('uploadFile')}
-            disabled={importingHistory}
-            onClick={() => ensureApiKey() && fileInputRef.current?.click()}
-          />
+          {isMobile ? (
+            <>
+              <IconButton
+                size="m"
+                tone="primary"
+                className={styles.roundButton}
+                icon={<IconPlusOutline20 />}
+                aria-label={t('uploadFile')}
+                disabled={importingHistory}
+                onClick={() => ensureApiKey() && fileInputRef.current?.click()}
+              />
+              {stopButton ??
+                (voice.status !== 'idle' || !hasDraftContent ? voiceButton : sendButton)}
+            </>
+          ) : (
+            <>
+              {voiceButton}
+              <IconButton
+                size="m"
+                tone="primary"
+                icon={<IconPaperclipOutline16 />}
+                tooltip={t('uploadFile')}
+                disabled={importingHistory}
+                onClick={() => ensureApiKey() && fileInputRef.current?.click()}
+              />
+              {stopButton ?? sendButton}
+            </>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -260,29 +333,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               event.target.value = ''
             }}
           />
-          {streaming && sessionId ? (
-            <button
-              type="button"
-              className={styles.sendButton}
-              aria-label={t('chatInputStopButtonTooltip')}
-              onClick={() => {
-                stopReadAloud()
-                stopReply(sessionId)
-              }}
-            >
-              <IconStopFill16 />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={clsx(styles.sendButton, !canSend && styles.disabled)}
-              aria-label={t('send')}
-              aria-disabled={!canSend}
-              onClick={send}
-            >
-              <IconSendOutline16 />
-            </button>
-          )}
         </div>
       </div>
       {dragging ? <DragMask /> : null}

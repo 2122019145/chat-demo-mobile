@@ -2,11 +2,13 @@ import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
 import { getAbortReason, throwIfAborted } from '../utils/abort.js'
 import { isUploadImageOversized } from '../utils/resizeUploadImage.js'
+import { toLocalFileId } from '../utils/localFileId.js'
 import { uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
 import { loadFile } from './chat/db.js'
 import type { FileAttachment } from './chat/types.js'
+import { getCustomLlmConfig } from './settings.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 
 /** 允许上传的扩展名，按扩展名白名单过滤，清单见 uploadExts.ts */
@@ -178,6 +180,11 @@ export const uploadAttachment = (
   const current = pending.get(id)
   if (current) {
     return current.promise
+  }
+  if (getCustomLlmConfig()) {
+    const localId = toLocalFileId(id)
+    setTask(id, { status: 'done', serverId: localId })
+    return Promise.resolve(localId)
   }
   const controller = new AbortController()
   setTask(id, { status: 'uploading' })

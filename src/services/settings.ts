@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { TtsVoice } from './api/speech.js'
+import type { ChatModel } from './api/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 
 export type Locale = 'zh-CN' | 'en-US'
@@ -7,9 +8,29 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
+export type CustomEndpointLlm = { baseUrl: string; apiKey: string; model: string }
+export type CustomEndpointTts = {
+  baseUrl: string
+  apiKey: string
+  model: string
+  voice: string
+}
+export type CustomEndpointSearch = { baseUrl: string; apiKey: string }
+export type CustomEndpoints = {
+  enabled: boolean
+  llm: CustomEndpointLlm
+  tts: CustomEndpointTts
+  search: CustomEndpointSearch
+}
+
+/** 本机设置，存 localStorage：API Key、兼容端点、系统提示词、跨会话记忆、语言、主题、位置、朗读音色、开关、侧边栏状态 */
 type Settings = {
   apiKey: string | null
+  customEndpoints: CustomEndpoints
+  deepseekModel: ChatModel
+  visionWithFlash: boolean
+  systemPrompt: string
+  memoryEnabled: boolean
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -21,6 +42,11 @@ type Settings = {
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
+  customEndpoints: 'chat-demo:custom-endpoints',
+  deepseekModel: 'chat-demo:deepseek-model',
+  visionWithFlash: 'chat-demo:vision-with-flash',
+  systemPrompt: 'chat-demo:system-prompt',
+  memoryEnabled: 'chat-demo:cross-session-memory',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -87,8 +113,68 @@ const initialThemePreference = (): ThemePreference => {
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const readString = (source: Record<string, unknown>, key: string): string => {
+  const value = source[key]
+  return typeof value === 'string' ? value : ''
+}
+
+const emptyCustomEndpoints = (): CustomEndpoints => ({
+  enabled: false,
+  llm: { baseUrl: '', apiKey: '', model: '' },
+  tts: { baseUrl: '', apiKey: '', model: '', voice: '' },
+  search: { baseUrl: '', apiKey: '' },
+})
+
+const readCustomEndpoints = (raw: string | null): CustomEndpoints => {
+  if (!raw) {
+    return emptyCustomEndpoints()
+  }
+  try {
+    const data: unknown = JSON.parse(raw)
+    if (!isRecord(data)) {
+      return emptyCustomEndpoints()
+    }
+    const llm = isRecord(data.llm) ? data.llm : {}
+    const tts = isRecord(data.tts) ? data.tts : {}
+    const search = isRecord(data.search) ? data.search : {}
+    return {
+      enabled: data.enabled === true,
+      llm: {
+        baseUrl: readString(llm, 'baseUrl'),
+        apiKey: readString(llm, 'apiKey'),
+        model: readString(llm, 'model'),
+      },
+      tts: {
+        baseUrl: readString(tts, 'baseUrl'),
+        apiKey: readString(tts, 'apiKey'),
+        model: readString(tts, 'model'),
+        voice: readString(tts, 'voice'),
+      },
+      search: {
+        baseUrl: readString(search, 'baseUrl'),
+        apiKey: readString(search, 'apiKey'),
+      },
+    }
+  } catch {
+    return emptyCustomEndpoints()
+  }
+}
+
+const initialCustomEndpoints = (): CustomEndpoints => readCustomEndpoints(read(KEYS.customEndpoints))
+
+const initialDeepseekModel = (): ChatModel =>
+  read(KEYS.deepseekModel) === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash'
+
 export const useSettings = create<Settings>(() => ({
   apiKey: read(KEYS.apiKey),
+  customEndpoints: initialCustomEndpoints(),
+  deepseekModel: initialDeepseekModel(),
+  visionWithFlash: read(KEYS.visionWithFlash) === 'true',
+  systemPrompt: read(KEYS.systemPrompt) ?? '',
+  memoryEnabled: read(KEYS.memoryEnabled) === 'true',
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -138,3 +224,87 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {
   write(KEYS.siderCollapsed, String(siderCollapsed))
   useSettings.setState({ siderCollapsed })
 }
+
+export const setSystemPrompt = (systemPrompt: string) => {
+  write(KEYS.systemPrompt, systemPrompt)
+  useSettings.setState({ systemPrompt })
+}
+
+export const setMemoryEnabled = (memoryEnabled: boolean) => {
+  write(KEYS.memoryEnabled, String(memoryEnabled))
+  useSettings.setState({ memoryEnabled })
+}
+
+export const setDeepseekModel = (deepseekModel: ChatModel) => {
+  write(KEYS.deepseekModel, deepseekModel)
+  useSettings.setState({ deepseekModel })
+}
+
+export const setVisionWithFlash = (visionWithFlash: boolean) => {
+  write(KEYS.visionWithFlash, String(visionWithFlash))
+  useSettings.setState({ visionWithFlash })
+}
+
+/** 当前模型是否支持图片输入：自定义端点自行处理；DeepSeek v4-pro 需开启 v4.1 flash 识图 */
+export const supportsImageInput = (): boolean => {
+  if (getCustomLlmConfig()) {
+    return true
+  }
+  const { apiKey, deepseekModel, visionWithFlash } = useSettings.getState()
+  if (!apiKey) {
+    return false
+  }
+  return deepseekModel !== 'deepseek-v4-pro' || visionWithFlash
+}
+
+export const setCustomEndpointsEnabled = (enabled: boolean) => {
+  const customEndpoints = { ...useSettings.getState().customEndpoints, enabled }
+  write(KEYS.customEndpoints, JSON.stringify(customEndpoints))
+  useSettings.setState({ customEndpoints })
+}
+
+export const updateCustomEndpoint = <K extends 'llm' | 'tts' | 'search'>(
+  section: K,
+  patch: Partial<CustomEndpoints[K]>
+) => {
+  const current = useSettings.getState().customEndpoints
+  const customEndpoints: CustomEndpoints = {
+    ...current,
+    [section]: { ...current[section], ...patch },
+  }
+  write(KEYS.customEndpoints, JSON.stringify(customEndpoints))
+  useSettings.setState({ customEndpoints })
+}
+
+export const getCustomLlmConfig = (): CustomEndpointLlm | null => {
+  const { enabled, llm } = useSettings.getState().customEndpoints
+  const baseUrl = llm.baseUrl.trim()
+  const model = llm.model.trim()
+  if (!enabled || !baseUrl || !model) {
+    return null
+  }
+  return { baseUrl, apiKey: llm.apiKey.trim(), model }
+}
+
+export const getCustomTtsConfig = (): CustomEndpointTts | null => {
+  const { enabled, tts } = useSettings.getState().customEndpoints
+  const baseUrl = tts.baseUrl.trim()
+  const model = tts.model.trim()
+  if (!enabled || !baseUrl || !model) {
+    return null
+  }
+  return {
+    baseUrl,
+    apiKey: tts.apiKey.trim(),
+    model,
+    voice: tts.voice.trim() || 'alloy',
+  }
+}
+
+export const getCustomSearchConfig = (): CustomEndpointSearch => {
+  const { search } = useSettings.getState().customEndpoints
+  return { baseUrl: search.baseUrl.trim(), apiKey: search.apiKey.trim() }
+}
+
+export const isChatConfigured = (): boolean =>
+  Boolean(useSettings.getState().apiKey || getCustomLlmConfig())

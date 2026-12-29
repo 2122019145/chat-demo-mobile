@@ -206,42 +206,114 @@
   z-index: 799;
 }
 
+.mobileTop {
+  flex-shrink: 0;
+  padding: calc(env(safe-area-inset-top) + 12px) 4px 4px;
+}
+
+.searchBox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 21px;
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.searchBox svg {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  font: inherit;
+  font-size: 16px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.searchInput::placeholder {
+  color: var(--dsw-alias-label-caption);
+}
+
+.empty {
+  padding: 16px 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .mobile {
   width: 300px;
   max-width: calc(100vw - 48px);
+  padding: 0 12px;
+  border-right: none;
+  background-color: var(--dsw-alias-bg-base);
+  box-shadow: 4px 0 24px rgba(0, 0, 0, 0.08);
 
   .listWrap {
-    margin-top: 16px;
+    margin-top: 12px;
+  }
+
+  .list {
+    margin: 0;
+    padding: 0 0 8px;
+  }
+
+  .section {
+    margin-top: 24px;
+    padding-top: 0;
+  }
+
+  .section:first-child {
+    margin-top: 4px;
   }
 
   .sectionHeader {
-    padding: 4px 10px 3px;
-    font-size: 14px;
+    padding: 4px 8px 8px;
+    font-size: 15px;
     line-height: 22px;
+    font-weight: 500;
+    color: var(--dsw-alias-label-secondary);
+    background-color: var(--dsw-alias-bg-base);
   }
 
   .bottom {
     height: auto;
-    padding: 12px 0;
+    padding: calc(env(safe-area-inset-bottom) + 8px) 0 8px;
   }
 
   .settings {
-    padding: 9px 10px;
+    gap: 10px;
+    padding: 8px 6px;
+    border-radius: 14px;
   }
 
   .settingsIcon {
-    width: auto;
-    height: auto;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background-color: var(--dsw-alias-bg-skeleton);
+  }
 
-    svg {
-      width: 20px;
-      height: 20px;
-    }
+  .settingsIcon svg {
+    width: 20px;
+    height: 20px;
   }
 
   .settingsLabel {
-    margin-left: 10px;
+    margin-left: 0;
     font-size: 16px;
-    line-height: 22px;
+    line-height: 24px;
   }
 }

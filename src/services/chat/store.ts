@@ -1,8 +1,20 @@
 import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
+import { parseLocalFileId } from '../../utils/localFileId.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import { streamOpenAIChat } from '../api/openai.js'
+import { searchWeb, type WebSearchItem } from '../api/search.js'
+import type {
+  ChatModel,
+  CreateMessageRequest,
+  FileBlockParam,
+  MessageParam,
+  MessageStreamEvent,
+  TextBlockParam,
+  WebSearchResult,
+  WebSearchToolResultBlock,
+} from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -11,7 +23,17 @@ import {
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
-import { useSettings } from '../settings.js'
+import {
+  getCustomLlmConfig,
+  getCustomSearchConfig,
+  useSettings,
+} from '../settings.js'
+import { toOpenAIMessages } from './openai.js'
+import {
+  queueMemoryUpdate,
+  resolveSystemPrompt,
+  waitForMemoryUpdate,
+} from '../memory.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -43,6 +65,8 @@ import {
 const MODEL: ChatModel = 'deepseek-flash'
 /** 所有生成请求统一携带的助手身份说明 */
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
+/** 第三方 OpenAI 兼容端点使用的通用助手说明 */
+const CUSTOM_SYSTEM_PROMPT = 'You are a helpful assistant.'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
@@ -61,6 +85,169 @@ const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
     tools.push({ type: 'deepseek_web_search', name: 'deepseek_web_search' })
   }
   return tools
+}
+
+const siteNameFromUrl = (value: string): string | null => {
+  try {
+    return new URL(value).hostname.replace(/^www\./, '')
+  } catch {
+    return null
+  }
+}
+
+/** 第三方端点没有服务端搜索工具：先调用免费搜索 API，把结果作为工具块与上下文注入 */
+const performCustomSearch = async (
+  question: UserMessage,
+  signal: AbortSignal,
+  setReply: (update: (reply: AssistantMessage) => AssistantMessage) => void
+): Promise<string> => {
+  const query = question.content.trim()
+  if (!query) {
+    return ''
+  }
+  const toolId = `srvtoolu_s_${Date.now()}_${createId()}`
+  setReply((reply) => ({
+    ...reply,
+    blocks: [
+      ...reply.blocks,
+      {
+        type: 'server_tool_use',
+        id: toolId,
+        name: 'deepseek_web_search',
+        input: { action: 'search', queries: [query] },
+        caller: { type: 'direct' },
+        kind: 'search',
+      },
+    ],
+  }))
+  let items: WebSearchItem[] = []
+  let content: WebSearchToolResultBlock['content']
+  try {
+    items = await searchWeb(getCustomSearchConfig(), query, signal)
+    content = items.map(
+      (item): WebSearchResult => ({
+        type: 'web_search_result',
+        title: item.title,
+        url: item.url,
+        snippet: item.snippet,
+        site_icon: null,
+        site_name: siteNameFromUrl(item.url),
+        encrypted_content: '',
+        page_age: null,
+      })
+    )
+  } catch (error) {
+    if (signal.aborted) {
+      throw error
+    }
+    content = [{ type: 'web_search_tool_result_error', error_code: 'unavailable' }]
+  }
+  setReply((reply) => ({
+    ...reply,
+    blocks: [
+      ...reply.blocks,
+      { type: 'web_search_tool_result', tool_use_id: toolId, content, kind: 'search' },
+    ],
+  }))
+  if (items.length === 0) {
+    return ''
+  }
+  const lines = items
+    .map((item, index) => `[${index + 1}] ${item.title}\nURL: ${item.url}\n${item.snippet}`)
+    .join('\n\n')
+  return `请结合以下网页搜索结果回答用户问题，并在相关位置附上来源链接：\n\n${lines}`
+}
+
+/** 取最后一条用户消息里的图片块，用于 v4-pro 识图桥接 */
+const getLastUserImageBlocks = (messages: MessageParam[]): FileBlockParam[] => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role !== 'user') {
+      continue
+    }
+    if (typeof message.content === 'string') {
+      return []
+    }
+    return message.content.filter((block): block is FileBlockParam => block.type === 'image')
+  }
+  return []
+}
+
+/** v4-pro 不支持图片块：移除图片，在最后一条用户消息后追加 v4.1 flash 生成的图片描述 */
+const prepareProMessages = (messages: MessageParam[], imageDescription: string): MessageParam[] => {
+  let lastUserIndex = -1
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') {
+      lastUserIndex = index
+      break
+    }
+  }
+  return messages.map((message, index) => {
+    if (message.role !== 'user' || typeof message.content === 'string') {
+      return message
+    }
+    const blocks: (FileBlockParam | TextBlockParam)[] = message.content.filter(
+      (block) => block.type !== 'image'
+    )
+    if (index === lastUserIndex && imageDescription) {
+      blocks.push({
+        type: 'text',
+        text: `\n\n[图片内容描述（由 v4.1 Flash 识别）]\n${imageDescription}`,
+      })
+    } else if (blocks.length === 0) {
+      blocks.push({ type: 'text', text: '[图片]' })
+    }
+    return { ...message, content: blocks }
+  })
+}
+
+/** 用 v4.1 flash 识别图片，供不支持视觉的 v4-pro 理解图片内容 */
+const describeImagesWithFlash = async (
+  apiKey: string,
+  questionText: string,
+  images: FileBlockParam[],
+  signal: AbortSignal
+): Promise<string> => {
+  const content: (FileBlockParam | TextBlockParam)[] = [
+    ...images,
+    {
+      type: 'text',
+      text: questionText
+        ? `用户问题：${questionText}\n请描述以上图片中与用户问题相关的内容。`
+        : '请描述以上图片的内容。',
+    },
+  ]
+  const events = streamMessage(
+    apiKey,
+    {
+      model: 'deepseek-flash',
+      system:
+        '你是图像理解助手。请客观、详细地识别并描述图片中的文字、物体、场景与细节，重点提取与用户问题相关的信息；不要直接回答用户问题，只输出图片内容描述。',
+      messages: [{ role: 'user', content }],
+      thinking: { type: 'disabled' },
+      safety_check: SAFETY_CHECK,
+      tools: [],
+    },
+    signal
+  )
+  let description = ''
+  for await (const event of events) {
+    if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+      description += event.delta.text
+    }
+  }
+  return description.trim()
+}
+
+/** 第三方端点不会返回标题：用首条提问生成简短标题 */
+const deriveTitle = (question: UserMessage): string => {
+  const text = question.content.replace(/\s+/g, ' ').trim()
+  const source = text || question.files[0]?.name || ''
+  if (!source) {
+    return ''
+  }
+  const chars = Array.from(source)
+  return chars.length > 24 ? `${chars.slice(0, 24).join('')}…` : source
 }
 
 /** 允许自动补标题的请求；手动重命名后取消本轮标题写入，包含主动清空标题的情况。 */
@@ -262,12 +449,12 @@ export const bindChatPersistence = () => {
 
 /** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
 const createReply = (): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { thinking, search, deepseekModel } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: MODEL,
+    model: getCustomLlmConfig() ? null : deepseekModel,
     thinking,
     search,
     prefix: true,
@@ -792,11 +979,11 @@ const saveServerIds = (sessionId: string, serverIds: ReadonlyMap<string, string 
  * 本地也没有原件（导入的文档附件只有元数据）时返回 null，该附件只展示、不进入请求。
  */
 const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<string | null> => {
-  if (file.serverId) {
+  if (file.serverId && !parseLocalFileId(file.serverId)) {
     return file.serverId
   }
   const task = useUploads.getState().tasks[file.id]
-  if (task?.status === 'done') {
+  if (task?.status === 'done' && !parseLocalFileId(task.serverId)) {
     return task.serverId
   }
   const blob = await db.loadFile(file.id)
@@ -833,6 +1020,10 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。
   request = refreshRequest(sessionId, request)
+  if (getCustomLlmConfig()) {
+    // 第三方端点直接读取本地原件内联，不上传 DeepSeek Files API
+    return request
+  }
   const apiKey = useSettings.getState().apiKey ?? ''
   const serverIds = new Map<string, string>()
   // 停止生成立即生效；上传本身不取消（输入框与其他消息可能共用同一任务），完成后照常写回 serverId
@@ -1005,8 +1196,24 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let preparing = true
       let receivedContent = false
       try {
+        const currentSettings = useSettings.getState()
+        const targetModel = initial.model ?? MODEL
+        if (
+          !getCustomLlmConfig() &&
+          targetModel === 'deepseek-v4-pro' &&
+          !currentSettings.visionWithFlash &&
+          request.question.files.some((file) => file.isImage)
+        ) {
+          reply = settleReply(reply, 'error', Date.now(), {
+            kind: 'protocol',
+            message: '',
+            localMessage: { key: 'visionFlashRequired' },
+          })
+          break
+        }
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
+        await waitForMemoryUpdate()
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder
@@ -1021,23 +1228,63 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder
         )
-        const events = streamMessage(
-          useSettings.getState().apiKey ?? '',
-          {
-            model: initial.model ?? MODEL,
-            system: SYSTEM_PROMPT,
+        const customLlm = getCustomLlmConfig()
+        let events: AsyncGenerator<MessageStreamEvent>
+        if (customLlm) {
+          let searchContext = ''
+          if (initial.search && !prepared.prefix) {
+            searchContext = await performCustomSearch(
+              prepared.question,
+              controller.signal,
+              (update) => {
+                reply = update(reply)
+                updateReply(sessionId, reply)
+              }
+            )
+          }
+          const openAiMessages = await toOpenAIMessages(
             messages,
-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-          },
-          controller.signal
-        )
+            resolveSystemPrompt(CUSTOM_SYSTEM_PROMPT),
+            searchContext
+          )
+          events = streamOpenAIChat(customLlm, openAiMessages, controller.signal)
+        } else {
+          const apiKey = currentSettings.apiKey ?? ''
+          let requestMessages = messages
+          if (targetModel === 'deepseek-v4-pro') {
+            let imageDescription = ''
+            if (currentSettings.visionWithFlash) {
+              const images = getLastUserImageBlocks(messages)
+              if (images.length > 0) {
+                imageDescription = await describeImagesWithFlash(
+                  apiKey,
+                  prepared.question.content,
+                  images,
+                  controller.signal
+                )
+              }
+            }
+            requestMessages = prepareProMessages(messages, imageDescription)
+          }
+          events = streamMessage(
+            apiKey,
+            {
+              model: targetModel,
+              system: resolveSystemPrompt(SYSTEM_PROMPT),
+              messages: requestMessages,
+              thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+              safety_check: SAFETY_CHECK,
+              tools: serverTools(initial.search ?? false),
+              ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+            },
+            controller.signal
+          )
+        }
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
           receivedContent ||= event.type === 'content_block_start'
           if (
+            !customLlm &&
             event.type === 'message_delta' &&
             (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
             event.delta.title?.trim() &&
@@ -1057,6 +1304,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
         }
         reply = settleReply(reply, 'done', Date.now())
+        if (
+          customLlm &&
+          titleRequests.has(controller) &&
+          !controller.signal.aborted &&
+          !get().importingHistory
+        ) {
+          const title = deriveTitle(prepared.question)
+          if (title) {
+            updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
+            titleRequests.delete(controller)
+          }
+        }
+        queueMemoryUpdate(prepared.question, reply)
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1076,6 +1336,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
+          !getCustomLlmConfig() &&
           reuploadInvalidatedFiles(sessionId, request, error)
         ) {
           await waitForRetry(attempt, controller.signal)
@@ -1088,6 +1349,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
           reply = settleReply(reply, 'done', Date.now())
+          queueMemoryUpdate(request.question, reply)
         } else if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,

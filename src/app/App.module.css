@@ -65,4 +65,18 @@
       --app-viewport-height: 100vh;
     }
   }
+
+  .main {
+    transition: transform 0.25s var(--ds-ease-in-out);
+  }
+
+  .mainPushed {
+    transform: translateX(min(300px, calc(100vw - 48px)));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .main {
+      transition: none;
+    }
+  }
 }

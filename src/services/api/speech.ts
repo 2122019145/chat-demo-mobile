@@ -1,4 +1,6 @@
+import { getCustomTtsConfig } from '../settings.js'
 import { ApiError, API_ORIGIN, request } from './client.js'
+import { audioSpeechUrl } from './openai.js'
 
 /**
  * 语音接口：
@@ -45,19 +47,39 @@ export const transcribe = async (
   return body.text
 }
 
-/** 语音合成：返回裸 PCM 字节流；服务端默认过滤代码块、表格、引用标记与长公式 */
+/**
+ * 语音合成：返回裸 PCM 字节流。
+ * 配置了其它 OpenAI 兼容端点时调用 /audio/speech 并请求 pcm 格式；
+ * 否则使用 DeepSeek 默认接口（服务端过滤代码块、表格、引用标记与长公式）。
+ */
 export const synthesize = async (
   apiKey: string,
   text: string,
   voice: TtsVoice,
   signal: AbortSignal
 ): Promise<ReadableStream<Uint8Array>> => {
-  const response = await request(`${TOOLS_BASE_URL}/tts`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
-    signal,
-  })
+  const custom = getCustomTtsConfig()
+  const response = custom
+    ? await request(audioSpeechUrl(custom.baseUrl), {
+        method: 'POST',
+        headers: {
+          ...(custom.apiKey ? { Authorization: `Bearer ${custom.apiKey}` } : {}),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: custom.model,
+          input: text,
+          voice: custom.voice,
+          response_format: 'pcm',
+        }),
+        signal,
+      })
+    : await request(`${TOOLS_BASE_URL}/tts`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
+        signal,
+      })
   if (!response.body) {
     throw new ApiError('protocol', await response.text())
   }

@@ -21,6 +21,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  box-sizing: border-box;
   width: 34px;
   height: 34px;
   padding: 0;
@@ -169,5 +170,19 @@
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media not all and (min-width: 768px) {
+  .button {
+    width: 40px;
+    height: 40px;
+    border: 1.5px solid var(--dsw-alias-label-primary);
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .button > svg {
+    width: 20px;
+    height: 20px;
   }
 }
